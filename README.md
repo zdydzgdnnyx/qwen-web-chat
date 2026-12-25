@@ -30,8 +30,8 @@ python3 -m http.server 8080 --directory qwen-web-chat
 
 ## 部署到 GitHub Pages
 
-仓库推送到 `main` 分支后，在仓库 Settings → Pages 中选择 `main` 分支根目录（`/`）即可；
-页面地址为 `https://<用户名>.github.io/<仓库名>/`。
+本仓库 Pages 从 `gh-pages` 分支根目录（`/`）发布。`main` 为开发分支，更新后把内容同步到
+`gh-pages` 分支推送即可触发重新构建；页面地址为 `https://<用户名>.github.io/<仓库名>/`。
 
 ## 说明与局限
 
