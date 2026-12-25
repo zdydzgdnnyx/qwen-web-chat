@@ -15,6 +15,7 @@
       --muted: #9aa0aa;
       --warn: #e8a33d;
       --ok: #46b36b;
+      --danger: #d9534f;
       --line: #2e333d;
     }
     * { box-sizing: border-box; }
@@ -39,15 +40,19 @@
       background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
       padding: 14px; display: flex; flex-direction: column; gap: 10px;
     }
+    .btn-row { display: flex; gap: 10px; flex-wrap: wrap; }
     button {
       border: 0; border-radius: 10px; padding: 11px 16px; font-size: 14px; cursor: pointer;
       background: var(--bubble-user); color: #fff;
     }
+    button.secondary { background: #333945; color: var(--text); }
+    button.danger { background: var(--danger); }
     button:disabled { opacity: .45; cursor: not-allowed; }
     .progress-wrap { display: flex; flex-direction: column; gap: 6px; }
     .progress-bar { height: 8px; background: #333945; border-radius: 6px; overflow: hidden; }
     .progress-bar > div { height: 100%; width: 0; background: var(--bubble-user); transition: width .2s; }
     .progress-text { font-size: 12px; color: var(--muted); word-break: break-all; }
+    .cache-hint { font-size: 12px; color: var(--muted); }
 
     #chat { flex: 1; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
     #messages {
@@ -83,7 +88,11 @@
   <main>
     <section class="panel">
       <div id="backend-note" class="note">正在检测运行环境…</div>
-      <button id="load-btn">加载模型</button>
+      <div class="btn-row">
+        <button id="load-btn">加载模型</button>
+        <button id="clear-btn" class="secondary" disabled>清理模型缓存</button>
+      </div>
+      <div id="cache-hint" class="cache-hint">正在检查本地缓存…</div>
       <div id="progress-wrap" class="progress-wrap" hidden>
         <div class="progress-bar"><div id="progress-bar-inner"></div></div>
         <div id="progress-text" class="progress-text">准备中…</div>
@@ -104,13 +113,22 @@
   </main>
 
   <script type="module">
-    import { CreateMLCEngine } from "https://esm.sh/@mlc-ai/web-llm@0.2.89";
+    import {
+      CreateMLCEngine,
+      prebuiltAppConfig,
+      deleteModelAllInfoInCache,
+      hasModelInCache,
+    } from "https://esm.sh/@mlc-ai/web-llm@0.2.89";
 
     const MODEL_ID = "Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
     const SYSTEM_PROMPT = "你是一个简洁、友好的中文助手，始终用中文回答，回答尽量简短清楚。";
+    // 关键：基于内置 prebuiltAppConfig 合并缓存后端，避免覆盖内置 model_list。
+    const appConfig = { ...prebuiltAppConfig, cacheBackend: "indexeddb" };
 
     const noteEl = document.getElementById("backend-note");
     const loadBtn = document.getElementById("load-btn");
+    const clearBtn = document.getElementById("clear-btn");
+    const cacheHint = document.getElementById("cache-hint");
     const progressWrap = document.getElementById("progress-wrap");
     const progressInner = document.getElementById("progress-bar-inner");
     const progressText = document.getElementById("progress-text");
@@ -144,12 +162,34 @@
       return bubble;
     }
 
+    function clearChat() {
+      history.length = 0;
+      messagesEl.innerHTML = "";
+      const hint = document.createElement("div");
+      hint.className = "empty-hint";
+      hint.textContent = "加载模型后，在这里输入中文开始对话。";
+      messagesEl.appendChild(hint);
+    }
+
+    async function refreshCacheHint() {
+      try {
+        const cached = await hasModelInCache(MODEL_ID, appConfig);
+        cacheHint.textContent = cached
+          ? "本地已存在模型缓存（约 278MB），再次加载无需重新下载。"
+          : "本地暂无模型缓存，首次加载需下载约 278MB。";
+        clearBtn.disabled = !cached;
+      } catch (err) {
+        cacheHint.textContent = "缓存状态检查失败：" + (err && err.message ? err.message : String(err));
+      }
+    }
+
     loadBtn.addEventListener("click", async () => {
       loadBtn.disabled = true;
+      clearBtn.disabled = true;
       progressWrap.hidden = false;
       try {
         engine = await CreateMLCEngine(MODEL_ID, {
-          appConfig: { cacheBackend: "indexeddb" },
+          appConfig,
           initProgressCallback: (p) => {
             const ratio = Math.round((p.progress || 0) * 100);
             progressInner.style.width = ratio + "%";
@@ -159,8 +199,49 @@
         progressText.textContent = "模型已就绪，可以开始对话。";
         sendBtn.disabled = false;
         loadBtn.textContent = "模型已加载";
+        clearBtn.disabled = false;
+        await refreshCacheHint();
       } catch (err) {
         progressText.textContent = "加载失败：" + (err && err.message ? err.message : String(err));
+        loadBtn.disabled = false;
+        clearBtn.disabled = false;
+      }
+    });
+
+    clearBtn.addEventListener("click", async () => {
+      if (!confirm("确定要删除本地已下载的模型缓存吗？下次加载需要重新下载约 278MB。")) return;
+      clearBtn.disabled = true;
+      loadBtn.disabled = true;
+      sendBtn.disabled = true;
+      try {
+        // 1. 先卸载当前已加载的模型
+        if (engine) {
+          try { await engine.unload(); } catch (_) {}
+          engine = null;
+        }
+        // 2. 通过 WebLLM API 删除模型权重、tokenizer、wasm 与配置缓存
+        await deleteModelAllInfoInCache(MODEL_ID, appConfig);
+        // 3. 兜底：清空本站 Cache API 与 IndexedDB，确保无残留
+        if (window.caches) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        if (indexedDB.databases) {
+          const dbs = await indexedDB.databases();
+          await Promise.all(dbs.map((d) => new Promise((res) => {
+            const req = indexedDB.deleteDatabase(d.name);
+            req.onsuccess = req.onerror = req.onblocked = () => res();
+          })));
+        }
+        clearChat();
+        progressWrap.hidden = true;
+        progressText.textContent = "缓存已清理。";
+        loadBtn.textContent = "加载模型";
+        loadBtn.disabled = false;
+        await refreshCacheHint();
+      } catch (err) {
+        progressText.textContent = "清理失败：" + (err && err.message ? err.message : String(err));
+        clearBtn.disabled = false;
         loadBtn.disabled = false;
       }
     });
@@ -209,6 +290,8 @@
         form.requestSubmit();
       }
     });
+
+    refreshCacheHint();
   </script>
 </body>
 </html>
