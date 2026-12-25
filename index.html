@@ -124,8 +124,20 @@
 
     const MODEL_ID = "Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
     const SYSTEM_PROMPT = "你是一个简洁、友好的中文助手，始终用中文回答，回答尽量简短清楚。";
-    // 关键：基于内置 prebuiltAppConfig 合并缓存后端，避免覆盖内置 model_list。
-    const appConfig = { ...prebuiltAppConfig, cacheBackend: "indexeddb" };
+
+    // 模型权重/配置走国内 HF 镜像；wasm 运行时库已随本仓库托管，避免直连 GitHub raw 超时。
+    const HF_BASE = "https://hf-mirror.com/mlc-ai/Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
+    const WASM_URL = new URL("assets/Qwen2-0.5B-q4f16_1-webgpu.wasm", location.href).href;
+
+    const builtinRecord = prebuiltAppConfig.model_list.find((m) => m.model_id === MODEL_ID);
+    const localRecord = { ...builtinRecord, model: HF_BASE, model_lib: WASM_URL };
+
+    // 基于内置 prebuiltAppConfig 合并缓存后端与模型清单，避免覆盖内置 model_list。
+    const appConfig = {
+      ...prebuiltAppConfig,
+      cacheBackend: "indexeddb",
+      model_list: [localRecord],
+    };
 
     const noteEl = document.getElementById("backend-note");
     const loadBtn = document.getElementById("load-btn");
