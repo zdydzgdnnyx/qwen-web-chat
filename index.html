@@ -137,14 +137,28 @@
     const inputEl = document.getElementById("input");
     const sendBtn = document.getElementById("send-btn");
 
-    const hasWebGPU = !!navigator.gpu;
-    if (hasWebGPU) {
-      noteEl.className = "note ok";
-      noteEl.textContent = "✓ 检测到 WebGPU，将使用 GPU 加速推理，速度较快。";
-    } else {
-      noteEl.className = "note warn";
-      noteEl.textContent = "⚠ 未检测到 WebGPU，将回退到 CPU（WASM）推理：页面能打开，但生成很慢（约每秒 1 个词元），长回答会明显卡顿。建议换用支持 WebGPU 的 Chrome / Edge 桌面版。";
+    let webgpuReady = false;
+    async function detectWebGPU() {
+      if (!navigator.gpu) return false;
+      try {
+        const adapter = await navigator.gpu.requestAdapter();
+        return !!adapter;
+      } catch (_) {
+        return false;
+      }
     }
+
+    detectWebGPU().then((ok) => {
+      webgpuReady = ok;
+      if (ok) {
+        noteEl.className = "note ok";
+        noteEl.textContent = "✓ 检测到可用 WebGPU，将使用 GPU 加速推理。";
+      } else {
+        noteEl.className = "note warn";
+        noteEl.textContent = "⚠ 当前环境没有可用的 WebGPU（无 GPU 适配器或浏览器未启用）。本页面的 WebLLM 运行时必须依赖 WebGPU，纯 CPU 无法加载模型，请更换支持 WebGPU 的 Chrome / Edge 桌面版。";
+        loadBtn.disabled = true;
+      }
+    });
 
     let engine = null;
     let busy = false;
@@ -183,7 +197,20 @@
       }
     }
 
+    function friendlyError(err) {
+      const msg = err && err.message ? err.message : String(err);
+      if (/webgpu|gpu|adapter|context provider|compatible GPU|not supported/i.test(msg)) {
+        return "当前环境无法使用 WebGPU（无可用 GPU 适配器或浏览器未启用）。WebLLM 必须依赖 WebGPU，纯 CPU 无法加载，请更换支持 WebGPU 的 Chrome / Edge 桌面版。原始信息：" + msg;
+      }
+      return "加载失败：" + msg;
+    }
+
     loadBtn.addEventListener("click", async () => {
+      if (!webgpuReady) {
+        progressWrap.hidden = false;
+        progressText.textContent = "当前环境不支持 WebGPU，无法加载模型。";
+        return;
+      }
       loadBtn.disabled = true;
       clearBtn.disabled = true;
       progressWrap.hidden = false;
@@ -202,7 +229,7 @@
         clearBtn.disabled = false;
         await refreshCacheHint();
       } catch (err) {
-        progressText.textContent = "加载失败：" + (err && err.message ? err.message : String(err));
+        progressText.textContent = friendlyError(err);
         loadBtn.disabled = false;
         clearBtn.disabled = false;
       }
