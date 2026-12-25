@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>本地小模型聊天 · Qwen2.5-0.5B</title>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --panel: #1a1d24;
+      --bubble-user: #2f6fed;
+      --bubble-ai: #262b34;
+      --text: #e8eaed;
+      --muted: #9aa0aa;
+      --warn: #e8a33d;
+      --ok: #46b36b;
+      --line: #2e333d;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; height: 100%;
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    }
+    header {
+      padding: 16px 20px; border-bottom: 1px solid var(--line);
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    header h1 { font-size: 17px; margin: 0; }
+    header p { font-size: 13px; color: var(--muted); margin: 0; }
+    main { max-width: 760px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; height: calc(100% - 76px); }
+
+    .note { font-size: 13px; padding: 10px 12px; border-radius: 10px; line-height: 1.55; }
+    .note.ok { background: rgba(70,179,107,.12); color: var(--ok); }
+    .note.warn { background: rgba(232,163,61,.12); color: var(--warn); }
+
+    .panel {
+      background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+      padding: 14px; display: flex; flex-direction: column; gap: 10px;
+    }
+    button {
+      border: 0; border-radius: 10px; padding: 11px 16px; font-size: 14px; cursor: pointer;
+      background: var(--bubble-user); color: #fff;
+    }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    .progress-wrap { display: flex; flex-direction: column; gap: 6px; }
+    .progress-bar { height: 8px; background: #333945; border-radius: 6px; overflow: hidden; }
+    .progress-bar > div { height: 100%; width: 0; background: var(--bubble-user); transition: width .2s; }
+    .progress-text { font-size: 12px; color: var(--muted); word-break: break-all; }
+
+    #chat { flex: 1; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+    #messages {
+      flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+      padding: 4px;
+    }
+    .msg { display: flex; }
+    .msg.user { justify-content: flex-end; }
+    .bubble {
+      max-width: 78%; padding: 10px 13px; border-radius: 14px; font-size: 14px;
+      line-height: 1.6; white-space: pre-wrap; word-break: break-word;
+    }
+    .msg.user .bubble { background: var(--bubble-user); color: #fff; border-bottom-right-radius: 4px; }
+    .msg.assistant .bubble { background: var(--bubble-ai); border-bottom-left-radius: 4px; }
+    .empty-hint { color: var(--muted); font-size: 13px; text-align: center; margin-top: 24px; }
+
+    form { display: flex; gap: 10px; align-items: flex-end; }
+    textarea {
+      flex: 1; resize: none; background: var(--panel); color: var(--text);
+      border: 1px solid var(--line); border-radius: 12px; padding: 11px 13px; font-size: 14px;
+      font-family: inherit; max-height: 140px;
+    }
+    textarea:focus { outline: none; border-color: var(--bubble-user); }
+    .foot { font-size: 12px; color: var(--muted); text-align: center; padding-bottom: 8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>本地小模型聊天 · Qwen2.5-0.5B-Instruct</h1>
+    <p>权重在浏览器本地推理，不上传对话内容；首次使用需从 Hugging Face CDN 下载约 278MB 并缓存到本地。</p>
+  </header>
+
+  <main>
+    <section class="panel">
+      <div id="backend-note" class="note">正在检测运行环境…</div>
+      <button id="load-btn">加载模型</button>
+      <div id="progress-wrap" class="progress-wrap" hidden>
+        <div class="progress-bar"><div id="progress-bar-inner"></div></div>
+        <div id="progress-text" class="progress-text">准备中…</div>
+      </div>
+    </section>
+
+    <section id="chat">
+      <div id="messages">
+        <div class="empty-hint">加载模型后，在这里输入中文开始对话。</div>
+      </div>
+      <form id="chat-form">
+        <textarea id="input" rows="1" placeholder="输入中文消息，Enter 发送，Shift+Enter 换行"></textarea>
+        <button type="submit" id="send-btn" disabled>发送</button>
+      </form>
+    </section>
+
+    <div class="foot">模型：Qwen2.5-0.5B-Instruct-q4f16_1-MLC · 运行时：WebLLM (MLC) · 纯端侧推理</div>
+  </main>
+
+  <script type="module">
+    import { CreateMLCEngine } from "https://esm.sh/@mlc-ai/web-llm@0.2.89";
+
+    const MODEL_ID = "Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
+    const SYSTEM_PROMPT = "你是一个简洁、友好的中文助手，始终用中文回答，回答尽量简短清楚。";
+
+    const noteEl = document.getElementById("backend-note");
+    const loadBtn = document.getElementById("load-btn");
+    const progressWrap = document.getElementById("progress-wrap");
+    const progressInner = document.getElementById("progress-bar-inner");
+    const progressText = document.getElementById("progress-text");
+    const messagesEl = document.getElementById("messages");
+    const form = document.getElementById("chat-form");
+    const inputEl = document.getElementById("input");
+    const sendBtn = document.getElementById("send-btn");
+
+    const hasWebGPU = !!navigator.gpu;
+    if (hasWebGPU) {
+      noteEl.className = "note ok";
+      noteEl.textContent = "✓ 检测到 WebGPU，将使用 GPU 加速推理，速度较快。";
+    } else {
+      noteEl.className = "note warn";
+      noteEl.textContent = "⚠ 未检测到 WebGPU，将回退到 CPU（WASM）推理：页面能打开，但生成很慢（约每秒 1 个词元），长回答会明显卡顿。建议换用支持 WebGPU 的 Chrome / Edge 桌面版。";
+    }
+
+    let engine = null;
+    let busy = false;
+    const history = [];
+
+    function addMessage(role, text) {
+      const wrap = document.createElement("div");
+      wrap.className = "msg " + role;
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      bubble.textContent = text;
+      wrap.appendChild(bubble);
+      messagesEl.appendChild(wrap);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+      return bubble;
+    }
+
+    loadBtn.addEventListener("click", async () => {
+      loadBtn.disabled = true;
+      progressWrap.hidden = false;
+      try {
+        engine = await CreateMLCEngine(MODEL_ID, {
+          appConfig: { cacheBackend: "indexeddb" },
+          initProgressCallback: (p) => {
+            const ratio = Math.round((p.progress || 0) * 100);
+            progressInner.style.width = ratio + "%";
+            progressText.textContent = (p.text || "正在加载模型…") + `（${ratio}%）`;
+          },
+        });
+        progressText.textContent = "模型已就绪，可以开始对话。";
+        sendBtn.disabled = false;
+        loadBtn.textContent = "模型已加载";
+      } catch (err) {
+        progressText.textContent = "加载失败：" + (err && err.message ? err.message : String(err));
+        loadBtn.disabled = false;
+      }
+    });
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!engine || busy) return;
+      const text = inputEl.value.trim();
+      if (!text) return;
+
+      addMessage("user", text);
+      inputEl.value = "";
+      history.push({ role: "user", content: text });
+
+      busy = true;
+      sendBtn.disabled = true;
+      const aiBubble = addMessage("assistant", "");
+
+      try {
+        const stream = await engine.chat.completions.create({
+          messages: [{ role: "system", content: SYSTEM_PROMPT }, ...history],
+          stream: true,
+          temperature: 0.7,
+        });
+        let acc = "";
+        for await (const chunk of stream) {
+          const delta = chunk.choices && chunk.choices[0] && chunk.choices[0].delta
+            ? chunk.choices[0].delta.content || ""
+            : "";
+          acc += delta;
+          aiBubble.textContent = acc;
+          messagesEl.scrollTop = messagesEl.scrollHeight;
+        }
+        history.push({ role: "assistant", content: acc });
+      } catch (err) {
+        aiBubble.textContent = "出错：" + (err && err.message ? err.message : String(err));
+      } finally {
+        busy = false;
+        sendBtn.disabled = false;
+      }
+    });
+
+    inputEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        form.requestSubmit();
+      }
+    });
+  </script>
+</body>
+</html>
